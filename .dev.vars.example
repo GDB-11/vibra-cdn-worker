@@ -1,0 +1,2 @@
+# Copia este archivo a .dev.vars (no se versiona). Debe ser la misma clave que Streaming:SigningKey de la API.
+SIGNING_KEY=clave-de-streaming-solo-para-pruebas-0123456789
