@@ -5,6 +5,8 @@ import { sign } from "../src/signature";
 const KEY = "clave-de-streaming-solo-para-pruebas-0123456789";
 const FILE_KEY = "f0000000-0000-4000-8000-000000000001";
 const PATH = `tracks/${FILE_KEY}.flac`;
+const PREVIEW_PATH = `previews/${FILE_KEY}.m4a`;
+const STORED = [PATH, PREVIEW_PATH];
 const BYTES = Uint8Array.from({ length: 1000 }, (_, index) => index % 256);
 
 // R2 simulado: cuenta las lecturas para comprobar que una firma mala nunca llega al bucket.
@@ -13,11 +15,11 @@ function fakeBucket() {
   const bucket = {
     async head(key: string) {
       calls.head++;
-      return key === PATH ? { size: BYTES.length, httpEtag: '"abc"' } : null;
+      return STORED.includes(key) ? { size: BYTES.length, httpEtag: '"abc"' } : null;
     },
     async get(key: string, options?: { range?: { offset: number; length: number } }) {
       calls.get++;
-      if (key !== PATH) return null;
+      if (!STORED.includes(key)) return null;
 
       const { offset, length } = options?.range ?? { offset: 0, length: BYTES.length };
       return { body: new Blob([BYTES.slice(offset, offset + length)]).stream() };
@@ -79,6 +81,41 @@ describe("worker", () => {
     expect(response.headers.get("Content-Range")).toBe("bytes */1000");
   });
 
+  it("serves a preview as AAC, whole or by range", async () => {
+    const { env } = fakeBucket();
+    const whole = await worker.fetch(get(await signedUrl(PREVIEW_PATH)), env);
+    const part = await worker.fetch(get(await signedUrl(PREVIEW_PATH), { Range: "bytes=0-99" }), env);
+
+    expect(whole.status).toBe(200);
+    expect(whole.headers.get("Content-Type")).toBe("audio/mp4");
+    expect(whole.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(new Uint8Array(await whole.arrayBuffer())).toEqual(BYTES);
+    expect(part.status).toBe(206);
+    expect(part.headers.get("Content-Type")).toBe("audio/mp4");
+    expect(new Uint8Array(await part.arrayBuffer())).toEqual(BYTES.slice(0, 100));
+  });
+
+  // Una vista previa es de acceso libre para quien no tiene derecho: su firma no debe abrir la pista.
+  it.each([
+    [PREVIEW_PATH, PATH],
+    [PATH, PREVIEW_PATH],
+  ])("rejects a signature for %s used on %s", async (signed, requested) => {
+    const { env, calls } = fakeBucket();
+    const url = (await signedUrl(signed)).replace(signed, requested);
+    const response = await worker.fetch(get(url), env);
+
+    expect(response.status).toBe(403);
+    expect(calls).toEqual({ head: 0, get: 0 });
+  });
+
+  it("answers 403 for an unsigned preview", async () => {
+    const { env, calls } = fakeBucket();
+    const response = await worker.fetch(get(`https://cdn.example.test/${PREVIEW_PATH}`), env);
+
+    expect(response.status).toBe(403);
+    expect(calls).toEqual({ head: 0, get: 0 });
+  });
+
   it("answers HEAD without a body and without reading the object", async () => {
     const { env, calls } = fakeBucket();
     const response = await worker.fetch(get(await signedUrl(), {}, "HEAD"), env);
@@ -113,15 +150,24 @@ describe("worker", () => {
     expect(calls).toEqual({ head: 0, get: 0 });
   });
 
-  it("answers 404 for a signed URL whose object does not exist", async () => {
+  it.each([
+    "tracks/f0000000-0000-4000-8000-0000000000ff.flac",
+    "previews/f0000000-0000-4000-8000-0000000000ff.m4a",
+  ])("answers 404 for a signed URL whose object does not exist: %s", async (path) => {
     const { env } = fakeBucket();
-    const path = "tracks/f0000000-0000-4000-8000-0000000000ff.flac";
     const response = await worker.fetch(get(await signedUrl(path)), env);
 
     expect(response.status).toBe(404);
   });
 
-  it.each(["/", "/tracks/no-es-uuid.flac", `/previews/${FILE_KEY}.m4a`, `/tracks/${FILE_KEY}.flac/extra`])(
+  it.each([
+    "/",
+    "/tracks/no-es-uuid.flac",
+    `/previews/${FILE_KEY}.flac`,
+    `/tracks/${FILE_KEY}.m4a`,
+    `/uploads/${FILE_KEY}.flac`,
+    `/tracks/${FILE_KEY}.flac/extra`,
+  ])(
     "answers 404 for the path %s",
     async (path) => {
       const { env, calls } = fakeBucket();

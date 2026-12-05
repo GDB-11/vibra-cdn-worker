@@ -8,8 +8,12 @@ export interface Env {
   SIGNING_KEY: string;
 }
 
-// Solo pistas completas: tracks/{FileKey}.flac con un UUID. Las vistas previas llegarán con Billing.
-const TRACK_PATH = /^\/tracks\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.flac$/;
+// Pistas completas y vistas previas de 30 s, siempre con un UUID como nombre. `uploads/` no se sirve.
+const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const AUDIO_PATHS = [
+  { pattern: new RegExp(`^/tracks/${UUID}\\.flac$`), contentType: "audio/flac" },
+  { pattern: new RegExp(`^/previews/${UUID}\\.m4a$`), contentType: "audio/mp4" },
+];
 
 const forbidden = () => new Response("Forbidden", { status: 403, headers: { "Cache-Control": "no-store" } });
 
@@ -25,8 +29,8 @@ export default {
     const cover = coverKey(url.pathname);
     if (cover !== null) return serveCover(request, env.IMAGES, cover);
 
-    const match = TRACK_PATH.exec(url.pathname);
-    if (match === null) return new Response("Not Found", { status: 404 });
+    const audio = AUDIO_PATHS.find(({ pattern }) => pattern.test(url.pathname));
+    if (audio === undefined) return new Response("Not Found", { status: 404 });
 
     // Primero la firma: sin una válida no se toca R2. Nunca se registra la URL ni la firma.
     const path = url.pathname.slice(1);
@@ -45,7 +49,7 @@ export default {
 
     const range = parseRange(request.headers.get("Range"), head.size);
     const headers = new Headers({
-      "Content-Type": "audio/flac",
+      "Content-Type": audio.contentType,
       "Accept-Ranges": "bytes",
       // La URL es un secreto temporal: nada la guarda en cachés compartidas.
       "Cache-Control": "private, no-store",

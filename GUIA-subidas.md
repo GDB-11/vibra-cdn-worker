@@ -57,7 +57,33 @@ podman exec -i vibra-postgres-1 psql -U vibra -d VibraDB -v ON_ERROR_STOP=1 < se
 
 Con una base nueva, ejecuta todas las semillas en orden. Las claves y la configuración de la API (`Streaming:*`, `Images:BaseUrl`) no cambian al añadir álbumes.
 
-## 6. Comprobar las pistas
+## 6. Generar las vistas previas
+
+Con la base en marcha y las semillas de los álbumes cargadas:
+
+```bash
+cd ~/repos/vibra-cdn-worker
+python3 scripts/vistas-previas.py      # descarga las pistas sin vista previa y recorta 30 s
+bash .uploads/previews/subir.sh        # debe terminar en "Subida completa"
+cd ~/repos/vibra-db
+podman exec -i vibra-postgres-1 psql -U vibra -d VibraDB -v ON_ERROR_STOP=1 < seeds/NNNN_previews.sql
+```
+
+El script imprime el nombre de la semilla. Cada vista previa va del segundo 30 al 60 (desde el principio si la pista dura menos de un minuto), con una clave nueva. No sube nada ni modifica la base. Si la semilla ya está escrita pero sin cargar, no la regenera.
+
+## 7. Comprobar las pistas
+
+La cuenta necesita derecho sobre las pistas: sin suscripción ni compra, la API responde 403 con la vista previa y `comprobar.sh` marca `BAD`. Mientras no exista el registro de transacciones (VIBR2-1111), da el derecho con SQL, cambiando el correo:
+
+```bash
+podman exec -i vibra-postgres-1 psql -U vibra -d VibraDB -v ON_ERROR_STOP=1 <<'SQL'
+INSERT INTO billing."Subscription"
+    ("UserId", "PlanId", "Status", "CurrentPeriodStart", "CurrentPeriodEnd", "CancelAtPeriodEnd")
+SELECT u."UserId", p."PlanId", 'Active', now(), now() + interval '30 days', false
+FROM identity."User" u, billing."Plan" p
+WHERE u."Email" = 'tu-correo@example.com' AND p."Interval" = 'Monthly';
+SQL
+```
 
 ```bash
 export API=http://localhost:5080
@@ -77,8 +103,9 @@ El token dura 15 minutos.
 | `BAD` con otro tamaño | Archivo equivocado en esa clave: repite el paso 3 |
 | `BAD ... recibido nada` en todas | Token vencido, API caída o semilla sin cargar |
 | 403 con una URL recién emitida | La clave de la API y la del Worker no coinciden |
+| 404 en `previewUrl` | El Worker sin desplegar o la vista previa sin subir |
 
-## 7. Escucharlo en run.cloud
+## 8. Escucharlo en run.cloud
 
 Usa el reproductor desechable **R2Playback** (`~/repos/throwaway-projects/ios-throwaway`), ya compilado. El simulador cuesta unos USD 0.02 por minuto; revisa el saldo con `runcloud credits`.
 
@@ -120,10 +147,10 @@ runcloud xcode build . --project R2Playback.xcodeproj --scheme R2Playback \
 
 R2Playback prueba el Worker y la API con `AVPlayer`, pero **no** la app Vibra (botón "Audio (DEBUG)", segundo plano).
 
-## 8. Cerrar
+## 9. Cerrar
 
 ```bash
 cd ~/repos/vibra-db/compose && podman compose --env-file .env down     # conserva los datos
 ```
 
-Versiona la semilla nueva en `vibra-db`. `.uploads/` no se versiona.
+Versiona las semillas nuevas en `vibra-db`. `.uploads/` no se versiona.

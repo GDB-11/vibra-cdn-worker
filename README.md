@@ -10,22 +10,22 @@ app ──▶ API ──▶ URL firmada ──▶ app ──GET {worker}/tracks/
 
 | Enlace | Bucket | Acceso | Ruta |
 |---|---|---|---|
-| `MUSIC` | `vibra-music` | Privado. Solo con URL firmada | `/tracks/{FileKey}.flac` |
+| `MUSIC` | `vibra-music` | Privado. Solo con URL firmada | `/tracks/{FileKey}.flac`, `/previews/{FileKey}.m4a` |
 | `IMAGES` | `vibra-images` | Público, sin firma | `/covers/{CoverKey}/{width}.jpg` |
 
-Ninguno de los dos buckets tiene acceso público directo: el Worker es la única entrada. Cada ruta lee solo su bucket. `uploads/` y `previews/` de `vibra-music` no se sirven.
+Ninguno de los dos buckets tiene acceso público directo: el Worker es la única entrada. Cada ruta lee solo su bucket. `uploads/` de `vibra-music` no se sirve.
 
 ## Contrato con la API
 
-`{CdnBaseUrl}/tracks/{FileKey}.flac?exp={segundos Unix}&sig={firma}`, donde `sig` es base64url sin relleno de `HMAC-SHA256(SIGNING_KEY, "tracks/{FileKey}.flac\n{exp}")`. La API lo firma en `HmacStreamUrlSigner` (`vibra-backend`). `test/signature.test.ts` fija un vector compartido: si el formato cambia en un lado, cambia en el otro.
+`{CdnBaseUrl}/{ruta}?exp={segundos Unix}&sig={firma}`, donde `ruta` es `tracks/{FileKey}.flac` (`audio/flac`) o `previews/{FileKey}.m4a` (`audio/mp4`) y `sig` es base64url sin relleno de `HMAC-SHA256(SIGNING_KEY, "{ruta}\n{exp}")`. La firma de una vista previa no sirve para la pista completa. La API lo firma en `HmacStreamUrlSigner` (`vibra-backend`). `test/signature.test.ts` fija un vector compartido: si el formato cambia en un lado, cambia en el otro.
 
 | Caso | Respuesta |
 |---|---|
 | Firma válida | 200 con el archivo, o 206 con `Range` |
-| Sin firma, alterada, para otra pista, `exp` ampliado o expirada | 403 (la misma para todas; no se revela cuál falló). No se lee R2 |
+| Sin firma, alterada, para otro archivo, `exp` ampliado o expirada | 403 (la misma para todas; no se revela cuál falló). No se lee R2 |
 | Rango fuera del archivo | 416 con `Content-Range: bytes */{tamaño}` |
 | `HEAD` | Cabeceras sin cuerpo |
-| Objeto inexistente con firma válida, o ruta que no es `/tracks/{uuid}.flac` | 404 |
+| Objeto inexistente con firma válida, o ruta que no es `/tracks/{uuid}.flac` ni `/previews/{uuid}.m4a` | 404 |
 | Otro método | 405 |
 
 La URL es un secreto temporal: el Worker no la registra y responde `Cache-Control: private, no-store`.
@@ -34,7 +34,7 @@ La URL es un secreto temporal: el Worker no la registra y responde `Cache-Contro
 
 `GET` o `HEAD` de `/covers/{CoverKey}/{width}.jpg` (UUID y ancho de 2 a 4 cifras): 200 con `image/jpeg`, 404 si no existe o la ruta no encaja, 405 con otro método. Responde `Cache-Control: public, max-age=31536000, immutable`, porque cada archivo lleva un UUID nuevo y nunca se sobrescribe. La API construye estas URL con `Images:BaseUrl`, que debe ser la URL de este Worker (la misma que `Streaming:CdnBaseUrl`).
 
-**Limitaciones conocidas:** sin caché en el borde (Workers Caching rompió los rangos en el spike), así que cada GET válido hace dos lecturas de R2 (`head` y `get`). Solo sirve pistas completas; las vistas previas llegarán con Billing. Las portadas tampoco usan caché en el borde: solo la del cliente. Las condiciones de uso de Cloudflare para audio en el plan gratuito siguen sin verificar. `workers.dev` sirve para la demo; producción debería usar un dominio propio.
+**Limitaciones conocidas:** sin caché en el borde (Workers Caching rompió los rangos en el spike), así que cada GET válido hace dos lecturas de R2 (`head` y `get`). Las portadas tampoco usan caché en el borde: solo la del cliente. Las condiciones de uso de Cloudflare para audio en el plan gratuito siguen sin verificar. `workers.dev` sirve para la demo; producción debería usar un dominio propio.
 
 ## Desarrollo
 
